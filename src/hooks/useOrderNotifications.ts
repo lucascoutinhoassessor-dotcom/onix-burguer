@@ -6,7 +6,7 @@ import type { DbOrder, OrderStatus } from "@/lib/supabase";
 
 const CHANNEL_NAME = "hamburgueria-admin-notifications";
 const SOUNDED_KEY = "hamburgueria_soundedOrders";
-const POLL_INTERVAL_MS = 60_000;
+const POLL_INTERVAL_MS = 15_000;
 const DISMISS_RECHECK_MS = 30_000;
 
 // ---------------------------------------------------------------------------

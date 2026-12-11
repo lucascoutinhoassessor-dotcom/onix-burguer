@@ -4,7 +4,6 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { formatCurrency } from "@/lib/checkout";
 import type { DbOrder, OrderStatus } from "@/lib/supabase";
 import { ORDER_STATUS_LABELS, ORDER_STATUS_COLORS } from "@/lib/supabase";
-import { supabase } from "@/lib/supabase";
 
 const STATUS_OPTIONS: { value: "all" | OrderStatus; label: string }[] = [
   { value: "all", label: "Todos" },
@@ -221,18 +220,10 @@ export default function AdminPedidosPage() {
     };
   }, [fetchOrders]);
 
-  // Supabase Realtime subscription
+  // Atualização automática pela API do painel (o banco não fica mais aberto para a chave pública).
   useEffect(() => {
-    const channel = supabase
-      .channel("orders-realtime-page")
-      .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => {
-        fetchOrders();
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    const id = setInterval(fetchOrders, 10_000);
+    return () => clearInterval(id);
   }, [fetchOrders]);
 
   async function handleStatusChange(orderId: string, status: OrderStatus) {

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase";
+import { sameSecret } from "@/lib/security/tokens";
 
 /**
  * iFood Webhook Endpoint
@@ -19,7 +20,8 @@ export async function POST(request: NextRequest) {
       .eq("platform", "ifood")
       .single();
 
-    if (integrationData?.api_secret && secret !== integrationData.api_secret) {
+    // Sem segredo cadastrado, o webhook fica fechado (antes aceitava qualquer chamada).
+    if (!sameSecret(secret, integrationData?.api_secret)) {
       return NextResponse.json({ error: "Invalid webhook secret" }, { status: 401 });
     }
 

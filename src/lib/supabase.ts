@@ -4,6 +4,11 @@ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://placeholder
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "placeholder";
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || supabaseAnonKey;
 
+// No servidor, a chave de serviço é obrigatória: o banco fecha o acesso da chave pública (RLS).
+if (typeof window === "undefined" && !process.env.SUPABASE_SERVICE_ROLE_KEY && process.env.NODE_ENV === "production") {
+  console.error("[supabase] SUPABASE_SERVICE_ROLE_KEY ausente: o servidor não consegue ler nem gravar no banco.");
+}
+
 // Public client (uses anon key, respects RLS)
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 

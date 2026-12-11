@@ -20,7 +20,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Arquivo muito grande (máx 5 MB)" }, { status: 400 });
     }
 
-    const ext = file.name.split(".").pop() ?? "jpg";
+    const EXTENSOES: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif" };
+    const ext = EXTENSOES[file.type];
+    if (!ext) {
+      return NextResponse.json({ success: false, error: "Use imagem JPG, PNG, WEBP ou GIF" }, { status: 400 });
+    }
     const fileName = `menu/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
 
     const arrayBuffer = await file.arrayBuffer();

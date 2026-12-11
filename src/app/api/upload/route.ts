@@ -22,7 +22,11 @@ export async function POST(request: NextRequest) {
 
     // Gerar nome único
     const timestamp = Date.now();
-    const extension = file.name.split(".").pop();
+    const EXTENSOES: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif" };
+    const extension = EXTENSOES[file.type];
+    if (!extension) {
+      return NextResponse.json({ success: false, error: "Use imagem JPG, PNG, WEBP ou GIF" }, { status: 400 });
+    }
     const fileName = `logo-${timestamp}.${extension}`;
 
     // Converter File para ArrayBuffer

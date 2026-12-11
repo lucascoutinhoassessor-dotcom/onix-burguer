@@ -100,7 +100,7 @@ export async function POST(request: NextRequest) {
           </div>
           <div class="footer">
             <p>Este e-mail foi enviado automaticamente pelo painel administrativo.</p>
-            <p>IP: ${ip} | User-Agent: ${userAgent}</p>
+            <p>IP: ${escapeHtml(ip)} | User-Agent: ${escapeHtml(userAgent)}</p>
           </div>
         </div>
       </body>

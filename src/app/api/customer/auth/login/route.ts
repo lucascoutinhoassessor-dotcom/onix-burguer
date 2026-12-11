@@ -1,94 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase";
 import bcrypt from "bcryptjs";
-import { SignJWT } from "jose";
+import { withCustomerSession } from "@/lib/customer-session";
+import { clear, clientIp, hit, tooMany } from "@/lib/security/rate-limit";
 
-const JWT_SECRET = process.env.JWT_SECRET ?? "modelo-customer-secret";
+const INVALID = "Telefone/e-mail ou senha incorretos";
 
 export async function POST(request: NextRequest) {
-  const body = await request.json() as Record<string, unknown>;
-  const { identifier, password } = body as {
-    identifier: string;
-    password: string;
-  };
-
+  const body = (await request.json().catch(() => ({}))) as { identifier?: unknown; password?: unknown };
+  const identifier = typeof body.identifier === "string" ? body.identifier.trim().slice(0, 254) : "";
+  const password = typeof body.password === "string" ? body.password.slice(0, 200) : "";
   if (!identifier || !password) {
-    return NextResponse.json(
-      { error: "Identificador e senha são obrigatórios" },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "Identificador e senha são obrigatórios" }, { status: 400 });
   }
 
-  const trimmed = identifier.trim();
-  const isEmail = trimmed.includes("@");
+  const isEmail = identifier.includes("@");
+  const key = isEmail ? identifier.toLowerCase() : identifier.replace(/\D/g, "");
+  if (!(await hit(`cliente-login-ip:${clientIp(request.headers)}`, 30, 15 * 60))) return tooMany();
+  if (!(await hit(`cliente-login:${key}`, 8, 15 * 60))) return tooMany("Muitas tentativas. Aguarde 15 minutos ou recupere a senha.");
 
-  let customer: {
-    id: string;
-    name: string;
-    email: string | null;
-    phone: string;
-    password_hash: string;
-  } | null = null;
+  const { data: customer } = await supabaseAdmin
+    .from("customer_accounts")
+    .select("id, name, email, phone, password_hash")
+    .eq(isEmail ? "email" : "phone", key)
+    .maybeSingle();
 
-  if (isEmail) {
-    const { data } = await supabaseAdmin
-      .from("customer_accounts")
-      .select("id, name, email, phone, password_hash")
-      .eq("email", trimmed.toLowerCase())
-      .maybeSingle();
-    customer = data;
-  } else {
-    const cleanPhone = trimmed.replace(/\D/g, "");
-    const { data } = await supabaseAdmin
-      .from("customer_accounts")
-      .select("id, name, email, phone, password_hash")
-      .eq("phone", cleanPhone)
-      .maybeSingle();
-    customer = data;
+  if (!customer?.password_hash || !(await bcrypt.compare(password, customer.password_hash).catch(() => false))) {
+    return NextResponse.json({ error: INVALID }, { status: 401 });
   }
 
-  if (!customer) {
-    return NextResponse.json(
-      { error: "Conta não encontrada" },
-      { status: 401 }
-    );
-  }
-
-  if (!customer.password_hash) {
-    return NextResponse.json(
-      { error: "Conta sem senha configurada. Use a recuperação de senha." },
-      { status: 401 }
-    );
-  }
-
-  const valid = await bcrypt.compare(String(password), customer.password_hash);
-  if (!valid) {
-    return NextResponse.json({ error: "Senha incorreta" }, { status: 401 });
-  }
-
-  const token = await new SignJWT({
-    sub: customer.id,
-    phone: customer.phone,
-    type: "customer"
-  })
-    .setProtectedHeader({ alg: "HS256" })
-    .setExpirationTime("30d")
-    .sign(new TextEncoder().encode(JWT_SECRET));
-
+  await clear(`cliente-login:${key}`);
   const response = NextResponse.json({
-    customer: {
-      id: customer.id,
-      name: customer.name,
-      email: customer.email,
-      phone: customer.phone
-    },
+    customer: { id: customer.id, name: customer.name, email: customer.email, phone: customer.phone },
     success: true
   });
-  response.cookies.set("customer-token", token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    maxAge: 60 * 60 * 24 * 30
-  });
-  return response;
+  return withCustomerSession(response, customer);
 }

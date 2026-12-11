@@ -1,118 +1,51 @@
 import { NextRequest, NextResponse } from "next/server";
+import { randomInt } from "crypto";
 import { supabaseAdmin } from "@/lib/supabase";
 import { sendWhatsAppMessage } from "@/lib/whatsapp";
+import { sendMail } from "@/lib/mailer";
+import { clientIp, hit, tooMany } from "@/lib/security/rate-limit";
 
-function generateOTP(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString();
-}
+// Resposta igual exista ou não a conta: não revela quem é cliente. O código NUNCA volta na resposta.
+const GENERIC = "Se houver uma conta com esses dados, enviamos um código de 6 dígitos por WhatsApp ou e-mail.";
 
 export async function POST(request: NextRequest) {
-  const body = await request.json() as Record<string, unknown>;
-  const { identifier } = body as { identifier: string };
+  const body = (await request.json().catch(() => ({}))) as { identifier?: unknown };
+  const identifier = typeof body.identifier === "string" ? body.identifier.trim().slice(0, 254) : "";
+  if (!identifier) return NextResponse.json({ error: "Informe seu e-mail ou telefone" }, { status: 400 });
 
-  if (!identifier) {
-    return NextResponse.json(
-      { error: "Informe seu e-mail ou telefone" },
-      { status: 400 }
-    );
-  }
+  const isEmail = identifier.includes("@");
+  const key = isEmail ? identifier.toLowerCase() : identifier.replace(/\D/g, "");
+  if (!(await hit(`cliente-codigo-ip:${clientIp(request.headers)}`, 10, 60 * 60))) return tooMany();
+  const ok = NextResponse.json({ success: true, message: GENERIC });
+  // Por conta: no máximo 3 códigos por hora (sem avisar, para não revelar a conta).
+  if (!(await hit(`cliente-codigo:${key}`, 3, 60 * 60))) return ok;
 
-  const trimmed = identifier.trim();
-  const isEmail = trimmed.includes("@");
+  const { data: customer } = await supabaseAdmin
+    .from("customer_accounts")
+    .select("id, name, phone, email")
+    .eq(isEmail ? "email" : "phone", key)
+    .maybeSingle();
+  if (!customer) return ok;
 
-  let customer: { id: string; name: string; phone: string; email: string | null } | null = null;
-
-  if (isEmail) {
-    const { data } = await supabaseAdmin
-      .from("customer_accounts")
-      .select("id, name, phone, email")
-      .eq("email", trimmed.toLowerCase())
-      .maybeSingle();
-    customer = data;
-  } else {
-    const cleanPhone = trimmed.replace(/\D/g, "");
-    const { data } = await supabaseAdmin
-      .from("customer_accounts")
-      .select("id, name, phone, email")
-      .eq("phone", cleanPhone)
-      .maybeSingle();
-    customer = data;
-  }
-
-  if (!customer) {
-    return NextResponse.json(
-      { error: "Email ou telefone não cadastrado" },
-      { status: 404 }
-    );
-  }
-
-  const code = generateOTP();
-  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-
-  // Invalidate old codes
-  await supabaseAdmin
-    .from("password_resets")
-    .update({ used: true })
-    .eq("customer_id", customer.id)
-    .eq("used", false);
-
-  // Save new OTP
+  const code = randomInt(100000, 1000000).toString();
+  await supabaseAdmin.from("password_resets").update({ used: true }).eq("customer_id", customer.id).eq("used", false);
   const { error } = await supabaseAdmin.from("password_resets").insert({
     customer_id: customer.id,
     code,
-    expires_at: expiresAt,
+    expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
     used: false
   });
-
   if (error) {
-    return NextResponse.json({ error: "Erro ao gerar código" }, { status: 500 });
+    console.error("[recuperar senha] erro ao gravar código:", error.message);
+    return NextResponse.json({ error: "Não foi possível gerar o código agora." }, { status: 500 });
   }
 
-  const hasEmail = !!customer.email;
-  const hasPhone = !!customer.phone;
+  const nome = String(customer.name ?? "").split(" ")[0];
+  const texto = [`Olá, ${nome}!`, "", `Seu código para redefinir a senha é: ${code}`, "", "Válido por 15 minutos. Se não foi você, ignore esta mensagem."].join("\n");
+  let enviado = false;
+  if (customer.phone) enviado = (await sendWhatsAppMessage(customer.phone, texto)).success || enviado;
+  if (customer.email) enviado = (await sendMail(customer.email, "Código para redefinir sua senha", texto)) || enviado;
+  if (!enviado) console.error("[recuperar senha] nenhum canal de envio configurado (WhatsApp/SMTP)");
 
-  // Build WhatsApp message
-  const whatsappMessage = [
-    `*Hamburgueria Modelo* - Recuperação de senha`,
-    ``,
-    `Olá, ${customer.name.split(" ")[0]}!`,
-    ``,
-    `Seu código de verificação é: *${code}*`,
-    ``,
-    `Válido por 15 minutos.`,
-    `Se não foi você, ignore esta mensagem.`
-  ].join("\n");
-
-  // Send via WhatsApp Business API if phone is available and config is active
-  let whatsappSent = false;
-  if (hasPhone) {
-    const result = await sendWhatsAppMessage(customer.phone, whatsappMessage);
-    whatsappSent = result.success;
-  }
-
-  // Determine which channels were used and build response message
-  const channels: string[] = [];
-  if (hasEmail) channels.push("email");
-  if (hasPhone && whatsappSent) channels.push("WhatsApp");
-
-  let message: string;
-  if (channels.length === 2) {
-    message = "Código enviado para seu e-mail e WhatsApp.";
-  } else if (hasEmail && (!hasPhone || !whatsappSent)) {
-    message = "Código enviado para seu e-mail. Verifique sua caixa de entrada.";
-  } else if (hasPhone && whatsappSent) {
-    message = "Código enviado via WhatsApp. Verifique suas mensagens.";
-  } else {
-    message = "Código gerado. Use o código abaixo para redefinir sua senha.";
-  }
-
-  // Show code on screen when email exists (simulated) or when no channel worked
-  const showCodeOnScreen = hasEmail || (!whatsappSent);
-
-  return NextResponse.json({
-    success: true,
-    method: hasEmail && hasPhone ? "both" : hasEmail ? "email" : "whatsapp",
-    message,
-    ...(showCodeOnScreen ? { code } : {})
-  });
+  return ok;
 }

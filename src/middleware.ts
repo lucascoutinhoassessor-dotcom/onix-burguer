@@ -1,90 +1,113 @@
 import { NextRequest, NextResponse } from "next/server";
-import { jwtVerify } from "jose";
+import { ADMIN_COOKIE, verifyAdminSession, type AdminRole, type AdminSession } from "@/lib/security/tokens";
 
-type JwtPayload = {
-  email?: string;
-  role?: string;
-  permissions?: string[];
-};
-
-// Map from route prefix → permission key required
-const ROUTE_PERMISSION_MAP: { prefix: string; key: string }[] = [
-  { prefix: "/admin/pedidos",       key: "pedidos" },
-  { prefix: "/admin/cardapio",      key: "cardapio" },
-  { prefix: "/admin/promocoes",     key: "promocoes" },
-  { prefix: "/admin/estoque",       key: "estoque" },
-  { prefix: "/admin/financeiro",    key: "financeiro" },
+// Permissão por aba (funcionário com permissões personalizadas).
+const PAGE_PERMISSION_MAP: { prefix: string; key: string }[] = [
+  { prefix: "/admin/pedidos", key: "pedidos" },
+  { prefix: "/admin/cardapio", key: "cardapio" },
+  { prefix: "/admin/categorias", key: "cardapio" },
+  { prefix: "/admin/promocoes", key: "promocoes" },
+  { prefix: "/admin/estoque", key: "estoque" },
+  { prefix: "/admin/financeiro", key: "financeiro" },
   { prefix: "/admin/colaboradores", key: "colaboradores" },
-  { prefix: "/admin/integracoes",   key: "integracoes" },
-  { prefix: "/admin/clientes",      key: "clientes" },
-  { prefix: "/admin/suporte",       key: "suporte" },
-  { prefix: "/admin/sugestoes",     key: "sugestoes" },
-  { prefix: "/admin/dados-empresa", key: "dados-empresa" },
-  // Root dashboard — always allowed if logged in
+  { prefix: "/admin/integracoes", key: "integracoes" },
+  { prefix: "/admin/bot", key: "integracoes" },
+  { prefix: "/admin/clientes", key: "clientes" },
+  { prefix: "/admin/suporte", key: "suporte" },
+  { prefix: "/admin/sugestoes", key: "sugestoes" },
+  { prefix: "/admin/dados-empresa", key: "dados-empresa" }
 ];
 
-// Routes that require at least 'manager' role (staff cannot access by default role-check)
-const MANAGER_ROUTES = ["/admin/promocoes", "/admin/financeiro", "/admin/colaboradores"];
-// Routes that require 'owner' role only
-const OWNER_ROUTES = ["/admin/integracoes"];
+// As mesmas permissões valem para as APIs que cada aba usa.
+const API_PERMISSION_MAP: { prefix: string; key: string }[] = [
+  { prefix: "/api/orders", key: "pedidos" },
+  { prefix: "/api/admin/test-order", key: "pedidos" },
+  { prefix: "/api/whatsapp/send-message", key: "pedidos" },
+  { prefix: "/api/menu", key: "cardapio" },
+  { prefix: "/api/categories", key: "cardapio" },
+  { prefix: "/api/admin/upload", key: "cardapio" },
+  { prefix: "/api/admin/promotions", key: "promocoes" },
+  { prefix: "/api/admin/inventory", key: "estoque" },
+  { prefix: "/api/admin/suppliers", key: "estoque" },
+  { prefix: "/api/admin/financial", key: "financeiro" },
+  { prefix: "/api/admin/employees", key: "colaboradores" },
+  { prefix: "/api/admin/integrations", key: "integracoes" },
+  { prefix: "/api/admin/whatsapp-config", key: "integracoes" },
+  { prefix: "/api/admin/bot", key: "integracoes" },
+  { prefix: "/api/admin/customers", key: "clientes" },
+  { prefix: "/api/admin/marketing", key: "clientes" },
+  { prefix: "/api/company", key: "dados-empresa" },
+  { prefix: "/api/upload", key: "dados-empresa" }
+];
+
+// Sem permissões personalizadas, vale o cargo. Estas áreas exigem o cargo mesmo com permissão marcada.
+const OWNER_ONLY = ["/admin/integracoes", "/admin/bot", "/api/admin/integrations", "/api/admin/whatsapp-config", "/api/admin/bot"];
+const MANAGER_UP = [
+  "/admin/promocoes", "/admin/financeiro", "/admin/colaboradores",
+  "/api/admin/promotions", "/api/admin/financial", "/api/admin/employees", "/api/admin/marketing"
+];
+
+// APIs abertas ao público (loja, conta do cliente, webhooks com segredo próprio). Todo o resto exige login do painel.
+function isPublicApi(pathname: string, method: string): boolean {
+  if (pathname.startsWith("/api/customer/auth")) return true;
+  if (pathname === "/api/auth/login" || pathname === "/api/auth/logout") return method === "POST";
+  if (pathname === "/api/payment") return method === "POST" || method === "GET";
+  if (pathname === "/api/promotions/validate") return method === "POST";
+  if (pathname === "/api/bot/webhook") return method === "POST";
+  if (pathname === "/api/integrations/ifood/webhook") return method === "POST" || method === "GET";
+  if (["/api/menu", "/api/categories", "/api/company"].includes(pathname)) return method === "GET";
+  return false;
+}
+
+function allowed(pathname: string, session: AdminSession): boolean {
+  if (session.permissions) {
+    const map = pathname.startsWith("/api") ? API_PERMISSION_MAP : PAGE_PERMISSION_MAP;
+    const match = map.find((r) => pathname.startsWith(r.prefix));
+    if (match && !session.permissions.includes(match.key)) return false;
+  }
+  const role: AdminRole = session.role;
+  if (OWNER_ONLY.some((r) => pathname.startsWith(r)) && role !== "owner") return false;
+  if (MANAGER_UP.some((r) => pathname.startsWith(r)) && role !== "owner" && role !== "manager") return false;
+  return true;
+}
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  const method = request.method.toUpperCase();
 
-  if (pathname.startsWith("/admin") && pathname !== "/admin/login" && pathname !== "/admin/setup") {
-    const token = request.cookies.get("admin-token")?.value;
+  // Nunca confiar em cabeçalhos de identidade vindos do navegador.
+  const headers = new Headers(request.headers);
+  for (const h of ["x-admin-id", "x-admin-role", "x-admin-email", "x-admin-permissions"]) headers.delete(h);
 
-    if (!token) {
-      const loginUrl = new URL("/admin/login", request.url);
-      return NextResponse.redirect(loginUrl);
-    }
-
-    try {
-      const secret = new TextEncoder().encode(process.env.JWT_SECRET ?? "modelo-admin-secret");
-      const { payload } = await jwtVerify(token, secret);
-      const jwtPayload = payload as JwtPayload;
-      const role = jwtPayload.role ?? "owner";
-      const customPermissions = jwtPayload.permissions; // only set for employees with custom perms
-
-      // If employee has custom per-tab permissions (JSONB array), enforce them
-      if (customPermissions && Array.isArray(customPermissions)) {
-        const match = ROUTE_PERMISSION_MAP.find((r) => pathname.startsWith(r.prefix));
-        if (match && !customPermissions.includes(match.key)) {
-          // Employee doesn't have permission for this route
-          return NextResponse.redirect(new URL("/admin", request.url));
-        }
-      } else {
-        // Fallback to role-based access (legacy behaviour)
-        // Check owner-only routes
-        if (OWNER_ROUTES.some((r) => pathname.startsWith(r)) && role !== "owner") {
-          return NextResponse.redirect(new URL("/admin", request.url));
-        }
-
-        // Check manager+ routes (staff blocked)
-        if (MANAGER_ROUTES.some((r) => pathname.startsWith(r)) && role === "staff") {
-          return NextResponse.redirect(new URL("/admin", request.url));
-        }
-      }
-
-      // Pass role info in headers for API routes
-      const response = NextResponse.next();
-      response.headers.set("x-admin-role", role);
-      response.headers.set("x-admin-email", jwtPayload.email ?? "");
-      if (customPermissions) {
-        response.headers.set("x-admin-permissions", customPermissions.join(","));
-      }
-      return response;
-    } catch {
-      const loginUrl = new URL("/admin/login", request.url);
-      const response = NextResponse.redirect(loginUrl);
-      response.cookies.delete("admin-token");
-      return response;
-    }
+  const isApi = pathname.startsWith("/api");
+  if (isApi && (method === "OPTIONS" || isPublicApi(pathname, method))) {
+    return NextResponse.next({ request: { headers } });
+  }
+  if (!isApi && (pathname === "/admin/login" || !pathname.startsWith("/admin"))) {
+    return NextResponse.next({ request: { headers } });
   }
 
-  return NextResponse.next();
+  const session = await verifyAdminSession(request.cookies.get(ADMIN_COOKIE)?.value);
+  if (!session) {
+    if (isApi) return NextResponse.json({ success: false, error: "Entre no painel para continuar." }, { status: 401 });
+    const response = NextResponse.redirect(new URL("/admin/login", request.url));
+    response.cookies.delete(ADMIN_COOKIE);
+    return response;
+  }
+
+  if (!allowed(pathname, session)) {
+    if (isApi) return NextResponse.json({ success: false, error: "Sem permissão para esta área." }, { status: 403 });
+    return NextResponse.redirect(new URL("/admin", request.url));
+  }
+
+  // Identidade conferida, repassada às rotas da API pelo próprio servidor.
+  headers.set("x-admin-id", session.id);
+  headers.set("x-admin-role", session.role);
+  headers.set("x-admin-email", session.email);
+  if (session.permissions) headers.set("x-admin-permissions", session.permissions.join(","));
+  return NextResponse.next({ request: { headers } });
 }
 
 export const config = {
-  matcher: ["/admin/:path*"]
+  matcher: ["/admin/:path*", "/api/:path*"]
 };

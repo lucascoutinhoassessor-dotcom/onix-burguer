@@ -34,13 +34,6 @@ O script cria:
 - `admin_users` — usuários do painel admin
 - `menu_items` — itens do cardápio
 - Índices e habilita Realtime para `orders`
-- **Insere o usuário admin inicial** (veja credenciais abaixo)
-
-> **Nota sobre o hash no SQL:** O arquivo `supabase-setup.sql` contém o hash bcrypt correto para a senha `admin123`. Se o arquivo estiver mostrando um hash diferente (ex: `$2b$12$LQv3c1yqBWVH...`), substitua manualmente pelo hash abaixo antes de executar:
->
-> ```
-> $2b$12$f6.PfaT9Oxh8gxF4iYzMxuYYcj94yD7yhyEBq2akWOgmBuio9tBfu
-> ```
 
 ### 3. Obter as credenciais da API
 
@@ -60,21 +53,28 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5...  (anon key)
 SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOiJIUzI1NiIsInR5...       (service_role key)
 ```
 
-O `JWT_SECRET` já está preenchido com um valor seguro gerado automaticamente.
+Gere o `JWT_SECRET` com `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`.
 
 ---
 
 ## Login no Painel Admin
 
-### Credenciais padrão
+### Primeiro acesso
 
-| Campo | Valor |
-|-------|-------|
-| URL   | `http://localhost:3000/admin/login` |
-| Email | `admin@onixburguer.com.br` |
-| Senha | `admin123` |
+Não existe senha padrão. Crie o dono do painel no seu computador:
 
-> **Importante:** Troque a senha após o primeiro login em produção.
+```bash
+node scripts/criar-admin.mjs voce@seudominio.com.br "Seu Nome"
+```
+
+O script pede a senha no terminal (mínimo de 12 caracteres). Depois, entre em `/admin/login`.
+
+### Segurança (obrigatório em produção)
+
+- `JWT_SECRET` com pelo menos 32 caracteres aleatórios (sem ele o login do painel fica desligado).
+- `SUPABASE_SERVICE_ROLE_KEY` configurada na Vercel (o site não usa mais a chave pública no servidor).
+- Rode `supabase/migrations/20261213_blindagem_seguranca.sql` no SQL Editor do Supabase.
+- `BOT_WEBHOOK_TOKEN` para o webhook do bot e o segredo do iFood em Integrações.
 
 ### Como fazer login
 

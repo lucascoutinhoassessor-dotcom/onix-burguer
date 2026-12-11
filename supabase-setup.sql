@@ -73,12 +73,5 @@ ALTER PUBLICATION supabase_realtime ADD TABLE orders;
 -- Criar usuário admin inicial
 -- Substitua o hash abaixo pelo hash bcrypt da sua senha.
 -- Gere em: https://bcrypt-generator.com (cost=12)
--- Exemplo: senha "admin123" → hash bcrypt abaixo
 -- ============================================================
-INSERT INTO admin_users (email, password_hash)
-VALUES (
-  'admin@onixburguer.com.br',
-  '$2b$12$LQv3c1yqBWVHxkd0LHAkCOYz6TtxMQJqhN8/LewdBPj/RK.s5udem'
-  -- IMPORTANTE: Este é um hash de exemplo. Substitua pela senha real!
-)
-ON CONFLICT (email) DO NOTHING;
+-- Usuário do painel: NÃO há senha padrão. Crie o dono com: node scripts/criar-admin.mjs seu@email "Seu Nome"

@@ -60,12 +60,6 @@ ALTER PUBLICATION supabase_realtime ADD TABLE orders;
 
 -- ============================================================
 -- USUARIO ADMIN
--- Email: admin@onixburguer.com.br  |  Senha: admin123
 -- Hash bcrypt cost=12 (gerado pelo bcryptjs do projeto)
 -- ============================================================
-INSERT INTO admin_users (email, password_hash)
-VALUES (
-  'admin@onixburguer.com.br',
-  '$2b$12$f6.PfaT9Oxh8gxF4iYzMxuYYcj94yD7yhyEBq2akWOgmBuio9tBfu'
-)
-ON CONFLICT (email) DO NOTHING;
+-- Usuário do painel: NÃO há senha padrão. Crie o dono com: node scripts/criar-admin.mjs seu@email "Seu Nome"

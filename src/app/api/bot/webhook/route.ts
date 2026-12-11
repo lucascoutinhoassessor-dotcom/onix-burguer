@@ -1,11 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase";
+import { sameSecret } from "@/lib/security/tokens";
 
 const EVOLUTION_API_URL = process.env.EVOLUTION_API_URL || "";
 const EVOLUTION_API_KEY = process.env.EVOLUTION_API_KEY || "";
 
 // POST /api/bot/webhook — recebe mensagens da Evolution API
 export async function POST(request: NextRequest) {
+  // Só a Evolution API chama este endereço: configure o webhook como
+  // https://SEU-SITE/api/bot/webhook?token=BOT_WEBHOOK_TOKEN (ou cabeçalho x-webhook-token).
+  const esperado = process.env.BOT_WEBHOOK_TOKEN;
+  const recebido = request.headers.get("x-webhook-token") ?? request.nextUrl.searchParams.get("token");
+  if (!esperado || !sameSecret(recebido, esperado)) {
+    return NextResponse.json({ error: "Não autorizado" }, { status: 401 });
+  }
+
   try {
     const body = await request.json();
     
